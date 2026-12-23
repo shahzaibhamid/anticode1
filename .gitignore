@@ -1,0 +1,6 @@
+# Ignore dependencies, environment files, macOS metadata, and Vercel settings
+node_modules/
+.env
+.env*.local
+.DS_Store
+.vercel/
