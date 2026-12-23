@@ -283,6 +283,13 @@ button {
   border-bottom: 1px solid var(--border);
 }
 
+/* Item and bought count line under the list */
+.list-summary {
+  margin: 8px 0 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
 /* Grand total footer at the bottom */
 .summary {
   display: flex;

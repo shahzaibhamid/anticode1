@@ -16,6 +16,8 @@ const menuBackdrop = document.getElementById('menu-backdrop');
 const menuResetBtn = document.getElementById('menu-reset-btn');
 const menuClearBoughtBtn = document.getElementById('menu-clear-bought-btn');
 const menuClearAllBtn = document.getElementById('menu-clear-all-btn');
+// Element for the summary line under the shopping list
+const listSummaryEl = document.getElementById('list-summary');
 
 const DEFAULT_ITEMS = [
   { name: 'Milk', quantity: 2, price: 280 },
@@ -31,6 +33,14 @@ async function loadItems() {
   if (!response.ok) return;
   items = await response.json();
   render();
+}
+
+// Fetch item count and bought count from /api/summary and update the line
+async function updateListSummary() {
+  const response = await fetch('/api/summary');
+  if (!response.ok) return;
+  const summary = await response.json();
+  listSummaryEl.textContent = `${summary.count} items, ${summary.bought} bought`;
 }
 
 // Format a number as a "Rs 1,500" currency string
@@ -102,6 +112,8 @@ function render() {
 
   grandTotalEl.textContent = formatPKR(grandTotal);
   updateBudget(grandTotal);
+  // Refresh the summary line under the list from the server
+  updateListSummary();
 }
 
 // Handle adding a new item by sending POST /api/items
