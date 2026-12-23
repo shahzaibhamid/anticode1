@@ -1,56 +1,52 @@
-// Load Express, file system, and path modules and create the app
+// Load Express, file system, path, and the Supabase client library
 const express = require("express");
 const fs = require("fs");
 const path = require("path");
+const { createClient } = require("@supabase/supabase-js");
 const app = express();
 
-// Set the port number and path to the items data file
+// Set the local port and load environment variables from .env when present
 const PORT = 3000;
-const DATA_FILE = path.join(__dirname, "data", "items.json");
+const ENV_FILE = path.join(__dirname, ".env");
+if (fs.existsSync(ENV_FILE)) {
+  process.loadEnvFile(ENV_FILE);
+}
 
-// Sample items returned if data/items.json cannot be read
-const DEFAULT_ITEMS = [
-  { id: 1, name: "Milk", quantity: 2, price: 280, bought: false },
-  { id: 2, name: "Eggs", quantity: 1, price: 450, bought: false },
-  { id: 3, name: "Bread", quantity: 1, price: 180, bought: false },
-];
+// Create a server-only Supabase client so the secret key never reaches the browser
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SECRET_KEY,
+  { auth: { persistSession: false, autoRefreshToken: false } }
+);
 
 // Serve static files from the public folder and parse JSON request bodies
 app.use(express.static(path.join(__dirname, "public")));
 app.use(express.json());
 
-// Read items from data/items.json, or fall back to the 3 sample items
-function readItems() {
-  try {
-    const fileText = fs.readFileSync(DATA_FILE, "utf-8");
-    const items = JSON.parse(fileText);
-    if (Array.isArray(items)) {
-      return items;
-    }
-  } catch {
-    // Return sample items if the file is missing or unreadable
-  }
-  return DEFAULT_ITEMS.map((item) => ({ ...item }));
-}
+// Read all shopping list items from the Supabase items table
+app.get("/api/items", async (req, res) => {
+  const { data, error } = await supabase
+    .from("items")
+    .select("id, name, quantity, price, bought")
+    .order("id", { ascending: true });
 
-// Try to save items to data/items.json and return false if writing fails
-function saveItems(items) {
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(items, null, 2));
-    return true;
-  } catch {
-    return false;
+  if (error) {
+    return res.status(500).json({ error: error.message });
   }
-}
 
-// Read data/items.json and send the shopping list items as JSON
-app.get("/api/items", (req, res) => {
-  res.json(readItems());
+  res.json(data);
 });
 
-// Return the item count, bought count, and grand total as JSON
-app.get("/api/summary", (req, res) => {
-  const items = readItems();
+// Return the item count, bought count, and grand total from Supabase
+app.get("/api/summary", async (req, res) => {
+  const { data: items, error } = await supabase
+    .from("items")
+    .select("quantity, price, bought");
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
   const count = items.length;
   const bought = items.filter((item) => item.bought).length;
   const grandTotal = items.reduce((sum, item) => sum + item.quantity * item.price, 0);
@@ -58,67 +54,92 @@ app.get("/api/summary", (req, res) => {
   res.json({ count, bought, grandTotal });
 });
 
-// Add a new item and save the updated list to data/items.json
-app.post("/api/items", (req, res) => {
+// Add a new item and save it in the Supabase items table
+app.post("/api/items", async (req, res) => {
   const { name, quantity, price } = req.body || {};
   const cleanName = typeof name === "string" ? name.trim() : "";
   const qty = Number(quantity);
   const itemPrice = Number(price);
 
-  if (!cleanName || !Number.isFinite(qty) || qty < 1 || !Number.isFinite(itemPrice) || itemPrice < 0) {
+  if (!cleanName || !Number.isInteger(qty) || qty < 1 || !Number.isFinite(itemPrice) || itemPrice < 0) {
     return res.status(400).json({ error: "Invalid item data" });
   }
 
-  const items = readItems();
-  const nextId = items.reduce((max, item) => Math.max(max, item.id || 0), 0) + 1;
-  const newItem = {
-    id: nextId,
-    name: cleanName,
-    quantity: qty,
-    price: itemPrice,
-    bought: false,
-  };
+  const { data: newItem, error } = await supabase
+    .from("items")
+    .insert({
+      name: cleanName,
+      quantity: qty,
+      price: itemPrice,
+      bought: false,
+    })
+    .select("id, name, quantity, price, bought")
+    .single();
 
-  items.push(newItem);
-  // Return a clear error instead of crashing if the file cannot be written
-  if (!saveItems(items)) {
-    return res.status(500).json({ error: "Cannot save item: storage is read-only on this server." });
+  if (error) {
+    return res.status(500).json({ error: error.message });
   }
+
   res.status(201).json(newItem);
 });
 
-// Mark an item as bought or not bought and save to data/items.json
-app.patch("/api/items/:id", (req, res) => {
+// Mark an item as bought or not bought in the Supabase items table
+app.patch("/api/items/:id", async (req, res) => {
   const id = Number(req.params.id);
-  const items = readItems();
-  const item = items.find((entry) => entry.id === id);
-
-  if (!item) {
+  if (!Number.isInteger(id)) {
     return res.status(404).json({ error: "Item not found" });
   }
 
-  item.bought = req.body && typeof req.body.bought === "boolean" ? req.body.bought : !item.bought;
-  // Return a clear error instead of crashing if the file cannot be written
-  if (!saveItems(items)) {
-    return res.status(500).json({ error: "Cannot update item: storage is read-only on this server." });
+  const { data: existing, error: findError } = await supabase
+    .from("items")
+    .select("id, bought")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (findError) {
+    return res.status(500).json({ error: findError.message });
   }
-  res.json(item);
+  if (!existing) {
+    return res.status(404).json({ error: "Item not found" });
+  }
+
+  const nextBought =
+    req.body && typeof req.body.bought === "boolean" ? req.body.bought : !existing.bought;
+
+  const { data: updatedItem, error: updateError } = await supabase
+    .from("items")
+    .update({ bought: nextBought })
+    .eq("id", id)
+    .select("id, name, quantity, price, bought")
+    .single();
+
+  if (updateError) {
+    return res.status(500).json({ error: updateError.message });
+  }
+
+  res.json(updatedItem);
 });
 
-// Delete an item by id and save the updated list to data/items.json
-app.delete("/api/items/:id", (req, res) => {
+// Delete an item by id from the Supabase items table
+app.delete("/api/items/:id", async (req, res) => {
   const id = Number(req.params.id);
-  const items = readItems();
-  const updatedItems = items.filter((entry) => entry.id !== id);
-
-  if (updatedItems.length === items.length) {
+  if (!Number.isInteger(id)) {
     return res.status(404).json({ error: "Item not found" });
   }
 
-  // Return a clear error instead of crashing if the file cannot be written
-  if (!saveItems(updatedItems)) {
-    return res.status(500).json({ error: "Cannot delete item: storage is read-only on this server." });
+  const { data: deletedRows, error } = await supabase
+    .from("items")
+    .delete()
+    .eq("id", id)
+    .select("id");
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
   }
+  if (!deletedRows || deletedRows.length === 0) {
+    return res.status(404).json({ error: "Item not found" });
+  }
+
   res.json({ deleted: id });
 });
 
