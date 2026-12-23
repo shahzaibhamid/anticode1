@@ -8,19 +8,39 @@ const app = express();
 const PORT = 3000;
 const DATA_FILE = path.join(__dirname, "data", "items.json");
 
+// Sample items returned if data/items.json cannot be read
+const DEFAULT_ITEMS = [
+  { id: 1, name: "Milk", quantity: 2, price: 280, bought: false },
+  { id: 2, name: "Eggs", quantity: 1, price: 450, bought: false },
+  { id: 3, name: "Bread", quantity: 1, price: 180, bought: false },
+];
+
 // Serve static files from the public folder and parse JSON request bodies
 app.use(express.static(path.join(__dirname, "public")));
 app.use(express.json());
 
-// Read the shopping list items from data/items.json
+// Read items from data/items.json, or fall back to the 3 sample items
 function readItems() {
-  const fileText = fs.readFileSync(DATA_FILE, "utf-8");
-  return JSON.parse(fileText);
+  try {
+    const fileText = fs.readFileSync(DATA_FILE, "utf-8");
+    const items = JSON.parse(fileText);
+    if (Array.isArray(items)) {
+      return items;
+    }
+  } catch {
+    // Return sample items if the file is missing or unreadable
+  }
+  return DEFAULT_ITEMS.map((item) => ({ ...item }));
 }
 
-// Save the shopping list items back to data/items.json
+// Try to save items to data/items.json and return false if writing fails
 function saveItems(items) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(items, null, 2));
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(items, null, 2));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Read data/items.json and send the shopping list items as JSON
@@ -60,7 +80,10 @@ app.post("/api/items", (req, res) => {
   };
 
   items.push(newItem);
-  saveItems(items);
+  // Return a clear error instead of crashing if the file cannot be written
+  if (!saveItems(items)) {
+    return res.status(500).json({ error: "Cannot save item: storage is read-only on this server." });
+  }
   res.status(201).json(newItem);
 });
 
@@ -75,7 +98,10 @@ app.patch("/api/items/:id", (req, res) => {
   }
 
   item.bought = req.body && typeof req.body.bought === "boolean" ? req.body.bought : !item.bought;
-  saveItems(items);
+  // Return a clear error instead of crashing if the file cannot be written
+  if (!saveItems(items)) {
+    return res.status(500).json({ error: "Cannot update item: storage is read-only on this server." });
+  }
   res.json(item);
 });
 
@@ -89,7 +115,10 @@ app.delete("/api/items/:id", (req, res) => {
     return res.status(404).json({ error: "Item not found" });
   }
 
-  saveItems(updatedItems);
+  // Return a clear error instead of crashing if the file cannot be written
+  if (!saveItems(updatedItems)) {
+    return res.status(500).json({ error: "Cannot delete item: storage is read-only on this server." });
+  }
   res.json({ deleted: id });
 });
 
